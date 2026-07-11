@@ -148,3 +148,7 @@ bunx tsc --noEmit    # typecheck
 - `src/client.ts` — Beatport API client (search, playlists)
 - `src/index.ts` — MCP server and tool definitions
 - `src/smoke.ts` — standalone CLI check, no MCP client needed
+
+## License
+
+[MIT](LICENSE)
