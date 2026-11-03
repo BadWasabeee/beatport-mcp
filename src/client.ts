@@ -153,3 +153,110 @@ export async function addTracksToPlaylist(
   );
   return res.items ?? [];
 }
+
+// ------------------------------------------- playlist tracks (verified live 2026-11-04)
+
+interface RawPlaylistEntry {
+  id: number;
+  position: number;
+  track: RawTrack & { key?: { name: string; camelot_number?: number; camelot_letter?: string } };
+}
+
+export interface PlaylistTrack {
+  entry_id: number;
+  position: number;
+  track_id: number;
+  title: string;
+  mix: string | null;
+  artists: string[];
+  bpm: number | null;
+  key: string | null;
+  camelot: string | null;
+}
+
+/** GET /my/playlists/{id}/tracks/ — paginated like /my/playlists/; fetches every page, in order. */
+export async function getPlaylistTracks(playlistId: number): Promise<PlaylistTrack[]> {
+  const all: PlaylistTrack[] = [];
+  for (let page = 1; page <= 50; page++) {
+    const batch = await request<RawPlaylistEntry[]>(`/my/playlists/${playlistId}/tracks/`, {
+      query: { page, per_page: 100 },
+    });
+    all.push(
+      ...batch.map(({ id, position, track: t }) => ({
+        entry_id: id,
+        position,
+        track_id: t.id,
+        title: t.name,
+        mix: t.mix_name ?? null,
+        artists: (t.artists ?? []).map((a) => a.name),
+        bpm: t.bpm ?? null,
+        key: t.key?.name ?? null,
+        camelot:
+          t.key?.camelot_number != null ? `${t.key.camelot_number}${t.key.camelot_letter ?? ""}` : null,
+      })),
+    );
+    if (batch.length < 100) break;
+  }
+  return all.sort((a, b) => a.position - b.position);
+}
+
+interface PlaylistEntryIds {
+  count: number;
+  tracks: AddedTrack[];
+}
+
+/** GET /my/playlists/{id}/tracks/ids/ — unpaginated entry/track id list, sorted by position. */
+async function getPlaylistEntryIds(playlistId: number): Promise<AddedTrack[]> {
+  const res = await request<PlaylistEntryIds>(`/my/playlists/${playlistId}/tracks/ids/`);
+  if (res.tracks.length !== res.count) {
+    throw new Error(
+      `GET /my/playlists/${playlistId}/tracks/ids/ returned ${res.tracks.length} of ${res.count} entries`,
+    );
+  }
+  return [...res.tracks].sort((a, b) => a.position - b.position);
+}
+
+/**
+ * Reorder a playlist to match `trackIds` exactly. Refuses unless `trackIds` is a permutation
+ * of the playlist's current tracks (duplicates included). Writes every position in one
+ * PATCH /my/playlists/{id}/tracks/bulk/ {items: [{item_id, position}]} — nothing is
+ * deleted or re-added — then reads the order back and fails loud on any mismatch.
+ */
+export async function reorderPlaylist(playlistId: number, trackIds: number[]): Promise<AddedTrack[]> {
+  const current = await getPlaylistEntryIds(playlistId);
+
+  // track_id -> entry ids in current order (a track can appear more than once)
+  const entriesByTrack = new Map<number, number[]>();
+  for (const e of current) {
+    entriesByTrack.set(e.track_id, [...(entriesByTrack.get(e.track_id) ?? []), e.id]);
+  }
+
+  const items: { item_id: number; position: number }[] = [];
+  const unknown: number[] = [];
+  trackIds.forEach((trackId, i) => {
+    const entryId = entriesByTrack.get(trackId)?.shift();
+    if (entryId === undefined) unknown.push(trackId);
+    else items.push({ item_id: entryId, position: i + 1 });
+  });
+  const missing = [...entriesByTrack.entries()].flatMap(([t, ids]) => ids.map(() => t));
+  if (unknown.length || missing.length || trackIds.length !== current.length) {
+    throw new Error(
+      `refusing to reorder playlist ${playlistId}: track_ids must be exactly its current ` +
+        `${current.length} tracks (got ${trackIds.length}).` +
+        (unknown.length ? ` Not in playlist (or extra copies): ${unknown.join(", ")}.` : "") +
+        (missing.length ? ` Missing from track_ids: ${missing.join(", ")}.` : ""),
+    );
+  }
+
+  await request(`/my/playlists/${playlistId}/tracks/bulk/`, { method: "PATCH", body: { items } });
+
+  const after = await getPlaylistEntryIds(playlistId);
+  const got = after.map((e) => e.track_id);
+  if (got.length !== trackIds.length || got.some((t, i) => t !== trackIds[i])) {
+    throw new Error(
+      `PATCH /my/playlists/${playlistId}/tracks/bulk/ succeeded but read-back order differs: ` +
+        `expected [${trackIds.join(", ")}], got [${got.join(", ")}]`,
+    );
+  }
+  return after;
+}

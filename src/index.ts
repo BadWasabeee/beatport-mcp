@@ -5,7 +5,9 @@ import { log } from "./auth.ts";
 import {
   addTracksToPlaylist,
   createPlaylist,
+  getPlaylistTracks,
   listPlaylists,
+  reorderPlaylist,
   searchTracks,
   whoami,
 } from "./client.ts";
@@ -90,6 +92,38 @@ server.registerTool(
     },
   },
   handler(({ playlist_id, track_ids }) => addTracksToPlaylist(playlist_id, track_ids)),
+);
+
+server.registerTool(
+  "get_playlist_tracks",
+  {
+    description:
+      "List every track in a playlist (by id, from list_playlists) in playlist order, with " +
+      "entry_id, position, track_id, title, mix, artists, bpm, key, and Camelot key.",
+    inputSchema: {
+      playlist_id: z.number().int().describe("Playlist id"),
+    },
+  },
+  handler(({ playlist_id }) => getPlaylistTracks(playlist_id)),
+);
+
+server.registerTool(
+  "reorder_playlist",
+  {
+    description:
+      "Reorder a playlist's tracks. track_ids must be exactly the playlist's current track ids " +
+      "(from get_playlist_tracks), in the desired order — no additions or removals; the call " +
+      "refuses otherwise. Moves tracks in place (nothing deleted), then verifies by reading the " +
+      "order back. Returns the new entries with positions.",
+    inputSchema: {
+      playlist_id: z.number().int().describe("Playlist id"),
+      track_ids: z
+        .array(z.number().int())
+        .min(1)
+        .describe("All of the playlist's Beatport track ids, in the new order"),
+    },
+  },
+  handler(({ playlist_id, track_ids }) => reorderPlaylist(playlist_id, track_ids)),
 );
 
 const transport = new StdioServerTransport();
